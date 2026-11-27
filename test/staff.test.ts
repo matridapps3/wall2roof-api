@@ -10,7 +10,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { openDb, type DbHandle } from '../src/db/client.js';
-import { orderEvents, orders, products, staffAccounts, staffPushTokens, staffSessions, users } from '../src/db/schema.js';
+import { brands, orderEvents, orders, products, staffAccounts, staffPushTokens, staffSessions, users } from '../src/db/schema.js';
 import { hashPassword, signAccessToken, signStaffAccessToken } from '../src/lib/auth.js';
 import { validateOwnerInput } from '../src/lib/staff-accounts.js';
 import { VoiceStore } from '../src/lib/voice.js';
@@ -292,6 +292,7 @@ describe('admin app and customer logins are kept apart', () => {
     ['GET', '/v1/staff/orders'],
     ['GET', `/v1/staff/orders/${n}`],
     ['POST', `/v1/staff/orders/${n}/status`, { status: 'confirmed' }],
+    ['GET', '/v1/staff/products'],
     ['POST', '/v1/staff/push-token', { token: pushToken('c'), platform: 'android' }],
     ['DELETE', '/v1/staff/push-token', { token: pushToken('c') }],
   ];
@@ -674,6 +675,49 @@ describe('orders in the admin app', () => {
       (await call('GET', '/v1/notifications', undefined, customer.token)).body,
     ]);
     for (const who of ['Meena', 'Ravi', 'meena.k']) expect(seen).not.toContain(who);
+  });
+});
+
+describe('products in the warehouse app', () => {
+  it('shows each product on sale with its exact stock count, brand, photo and prices', async () => {
+    const meena = await staffLogin('meena.k', 'packing-2026');
+    const [brand] = await h.db.insert(brands).values({ slug: 'wh-philips', name: 'Philips' }).returning();
+    await h.db.insert(products).values([
+      { sku: 'WH-10', slug: 'wh-10', name: 'Batten 20W', brandId: brand.id, images: ['https://example.com/a.jpg', 'https://example.com/b.jpg'], pricePaise: 51_700, mrpPaise: 69_900, stockQty: 10 },
+      { sku: 'WH-0', slug: 'wh-0', name: 'Switch 6A', pricePaise: 9_900, mrpPaise: 12_000, stockQty: 0 },
+      { sku: 'WH-HIDDEN', slug: 'wh-hidden', name: 'Old model', pricePaise: 100, mrpPaise: 100, stockQty: 7, isActive: false },
+    ]);
+    const r = await call('GET', '/v1/staff/products?limit=200', undefined, meena.accessToken);
+    expect(r.status).toBe(200);
+    const bySku = new Map(r.body.items.map((p: any) => [p.sku, p]));
+    expect(bySku.get('WH-10')).toEqual({
+      id: expect.any(Number),
+      sku: 'WH-10',
+      name: 'Batten 20W',
+      brand: 'Philips',
+      image: 'https://example.com/a.jpg',
+      pricePaise: 51_700,
+      mrpPaise: 69_900,
+      stockQty: 10,
+    });
+    expect(bySku.get('WH-0')).toMatchObject({ brand: null, image: null, stockQty: 0 });
+    expect(bySku.has('WH-HIDDEN')).toBe(false); // not on sale
+    expect(r.body).toMatchObject({ page: 1, pages: 1, total: r.body.items.length });
+    // the shop's public list still gives no exact count above 3
+    const pub = (await call('GET', '/v1/products?sort=newest&limit=50')).body.items.find((p: any) => p.sku === 'WH-10');
+    expect(pub).toMatchObject({ inStock: true, stockLeft: null });
+    expect(pub).not.toHaveProperty('stockQty');
+  });
+
+  it('pages through them in a steady order', async () => {
+    const meena = await staffLogin('meena.k', 'packing-2026');
+    const all = (await call('GET', '/v1/staff/products?limit=200', undefined, meena.accessToken)).body;
+    const p1 = (await call('GET', '/v1/staff/products?limit=2&page=1', undefined, meena.accessToken)).body;
+    const p2 = (await call('GET', '/v1/staff/products?limit=2&page=2', undefined, meena.accessToken)).body;
+    expect(all.total).toBeGreaterThanOrEqual(3);
+    expect(p1).toMatchObject({ page: 1, pages: Math.ceil(all.total / 2), total: all.total });
+    const paged = [...p1.items, ...p2.items].map((p: any) => p.id);
+    expect(paged).toEqual(all.items.slice(0, paged.length).map((p: any) => p.id));
   });
 });
 

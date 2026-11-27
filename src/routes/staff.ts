@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
 import type { Db } from '../db/client.js';
-import { orderItems, orders, staffAccounts, staffPushTokens, staffSessions, users } from '../db/schema.js';
+import { brands, orderItems, orders, products, staffAccounts, staffPushTokens, staffSessions, users } from '../db/schema.js';
 import { HttpError, idParam, parse } from '../http.js';
 import type { PushSender } from '../lib/push.js';
 import { hashPassword, newRefreshToken, sha256, signStaffAccessToken, verifyPassword, verifyStaffAccessToken } from '../lib/auth.js';
@@ -425,6 +425,45 @@ export async function staffRoutes(app: FastifyInstance, { db, push }: { db: Db; 
       onError: (err) => req.log.error({ err, order: number }, 'order update push failed'),
     });
     return { ok: true, order: await staffOrder(db, number) };
+  });
+
+  // ---- Products (the Pick Pack Quick warehouse app) ----
+
+  /**
+   * The shop's products with their exact stock count. Read only. The public list only says "in stock"
+   * (with the count when 3 or fewer are left); logged-in staff see the real count.
+   */
+  app.get('/v1/staff/products', async (req) => {
+    await signedIn(db, req);
+    const q = parse(
+      z.object({ page: z.coerce.number().int().min(1).max(10_000).default(1), limit: z.coerce.number().int().min(1).max(200).default(100) }),
+      req.query,
+    );
+    const where = eq(products.isActive, true);
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(products).where(where);
+    const rows = await db
+      .select({ p: products, brand: brands.name })
+      .from(products)
+      .leftJoin(brands, eq(brands.id, products.brandId))
+      .where(where)
+      .orderBy(asc(products.id))
+      .limit(q.limit)
+      .offset((q.page - 1) * q.limit);
+    return {
+      items: rows.map(({ p, brand }) => ({
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        brand,
+        image: p.images[0] ?? null,
+        pricePaise: p.pricePaise,
+        mrpPaise: p.mrpPaise,
+        stockQty: p.stockQty,
+      })),
+      total: n,
+      page: q.page,
+      pages: Math.ceil(n / q.limit),
+    };
   });
 
   // ---- New-order alerts ----
