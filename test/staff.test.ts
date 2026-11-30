@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { SignJWT } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -293,6 +293,7 @@ describe('admin app and customer logins are kept apart', () => {
     ['GET', `/v1/staff/orders/${n}`],
     ['POST', `/v1/staff/orders/${n}/status`, { status: 'confirmed' }],
     ['GET', '/v1/staff/products'],
+    ['GET', '/v1/staff/warehouses'],
     ['POST', '/v1/staff/push-token', { token: pushToken('c'), platform: 'android' }],
     ['DELETE', '/v1/staff/push-token', { token: pushToken('c') }],
   ];
@@ -718,6 +719,22 @@ describe('products in the warehouse app', () => {
     expect(p1).toMatchObject({ page: 1, pages: Math.ceil(all.total / 2), total: all.total });
     const paged = [...p1.items, ...p2.items].map((p: any) => p.id);
     expect(paged).toEqual(all.items.slice(0, paged.length).map((p: any) => p.id));
+  });
+});
+
+describe('warehouses in the warehouse app', () => {
+  it('lists the warehouses the owner set up in the Pick Pack Quick database (none at first)', async () => {
+    const meena = await staffLogin('meena.k', 'packing-2026');
+    expect((await call('GET', '/v1/staff/warehouses', undefined, meena.accessToken)).body).toEqual({ warehouses: [] });
+    await h.db.execute(sql`insert into ppq.warehouses (id, code, name) values (2, 'Store', 'Retail Store'), (1, 'WH1', 'Main Warehouse')`);
+    const r = await call('GET', '/v1/staff/warehouses', undefined, meena.accessToken);
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({
+      warehouses: [
+        { id: 1, code: 'WH1', name: 'Main Warehouse' },
+        { id: 2, code: 'Store', name: 'Retail Store' },
+      ],
+    });
   });
 });
 

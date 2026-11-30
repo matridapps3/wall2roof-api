@@ -466,6 +466,16 @@ export async function staffRoutes(app: FastifyInstance, { db, push }: { db: Db; 
     };
   });
 
+  /**
+   * The warehouses in the Pick Pack Quick database (ppq.warehouses), as the owner sets them up. Read only.
+   * The warehouse app shows its Store (and Transfer Qty) once a warehouse other than the main one is here.
+   */
+  app.get('/v1/staff/warehouses', async (req) => {
+    await signedIn(db, req);
+    const r = await db.execute<{ id: number; code: string; name: string }>(sql`select id, code, name from ppq.warehouses order by id`);
+    return { warehouses: r.rows.map((w) => ({ id: Number(w.id), code: w.code, name: w.name })) };
+  });
+
   // ---- New-order alerts ----
 
   /** This phone's Expo push token, now bound to whoever is logged in on it. */
