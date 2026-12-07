@@ -5,7 +5,7 @@ import { buildApp } from '../src/app.js';
 import { openDb, type DbHandle } from '../src/db/client.js';
 import { products } from '../src/db/schema.js';
 import { setSetting } from '../src/lib/settings.js';
-import { APP_STORE_URL, phoneOf } from '../src/routes/share.js';
+import { APP_STORE_URL, parseCartCode, phoneOf } from '../src/routes/share.js';
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
 const ANDROID = 'Mozilla/5.0 (Linux; Android 14; SM-M145F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -15,13 +15,17 @@ const APK = 'https://expo.dev/artifacts/eas/example.apk';
 
 let h: DbHandle;
 let app: FastifyInstance;
+let ids: number[];
+
+/** The code the app writes for a cart (mobile/src/lib/cartLink.ts). */
+const codeOf = (lines: [number, number][]) => lines.map(([id, qty]) => `${id.toString(36)}.${qty.toString(36)}`).join('-');
 
 const open = (url: string, ua?: string) => app.inject({ method: 'GET', url, headers: ua ? { 'user-agent': ua } : {} });
 
 beforeAll(async () => {
   h = await openDb({ memory: true });
   app = await buildApp(h.db);
-  await h.db.insert(products).values([
+  ids = await h.db.insert(products).values([
     {
       sku: 'P1',
       slug: 'lustre-pendant',
@@ -32,7 +36,8 @@ beforeAll(async () => {
       stockQty: 5,
     },
     { sku: 'P2', slug: 'hidden-lamp', name: 'Hidden Lamp', images: [], pricePaise: 10_000, mrpPaise: 10_000, stockQty: 5, isActive: false },
-  ]);
+    { sku: 'P3', slug: 'string-light', name: 'Starlit String Light', images: [], pricePaise: 29_900, mrpPaise: 29_900, stockQty: 0 },
+  ]).returning({ id: products.id }).then((r) => r.map((x) => x.id));
 });
 
 afterAll(async () => {
@@ -133,6 +138,48 @@ describe('/p/<slug> product link', () => {
       expect(res.statusCode).toBe(404);
       expect(res.body).toContain('isn’t available any more');
       expect(res.body).toContain(APK);
+    }
+  });
+});
+
+describe('/c/<code> shared cart link', () => {
+  it('reads the code the app writes, and nothing else', () => {
+    expect(parseCartCode('cc.1-c.2')).toEqual([
+      { productId: 444, qty: 1 },
+      { productId: 12, qty: 2 },
+    ]);
+    expect(parseCartCode('5.2r')).toEqual([{ productId: 5, qty: 99 }]);
+    for (const bad of ['', 'abc', '5', '5.1-', '0.1', '5.0', '../x', '5.1_6.2']) expect(parseCartCode(bad)).toEqual([]);
+  });
+
+  it('previews "N items in cart" with the names, like Blinkit, and lists them at today\'s prices', async () => {
+    const [lustre, hidden, lights] = ids;
+    const res = await open(`/c/${codeOf([[lustre, 1], [lights, 2], [hidden, 1]])}`, WHATSAPP);
+    expect(res.statusCode).toBe(200);
+    // the hidden product is left out: 1 + 2 items
+    expect(res.body).toContain('<meta property="og:title" content="3 items in cart">');
+    expect(res.body).toContain('<meta property="og:description" content="Lustre &lt;Pendant&gt; Light, Starlit String Light">');
+    expect(res.body).not.toContain('Hidden Lamp');
+    expect(res.body).toContain('(out of stock)');
+    expect(res.body).toContain('₹4,366'); // 3,768 + 2 × 299
+  });
+
+  it('opens the cart in the app on Android and iPhone', async () => {
+    const code = codeOf([[ids[0], 2]]);
+    const android = await open(`/c/${code}`, ANDROID);
+    expect(android.body).toContain(`intent://shared-cart/${code}#Intent;scheme=electrodash;package=in.electrodash.app;`);
+    const iphone = await open(`/c/${code}`, IPHONE);
+    expect(iphone.body).toContain(`href="electrodash://shared-cart/${code}"`);
+    expect(iphone.body).toContain('2 items in cart');
+    const desktop = await open(`/c/${code}`, DESKTOP);
+    expect(desktop.body).not.toContain('Open cart in ElectroDash app');
+  });
+
+  it('says so when nothing in the link can be bought', async () => {
+    for (const code of [codeOf([[ids[1], 1]]), codeOf([[99_999, 1]]), 'not-a-code']) {
+      const res = await open(`/c/${code}`, ANDROID);
+      expect(res.statusCode).toBe(404);
+      expect(res.body).toContain('aren’t available any more');
     }
   });
 });

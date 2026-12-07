@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { config } from '../config.js';
@@ -103,9 +103,25 @@ function getAppButtons(phone: Phone, androidUrl: string | null, style: 'main' | 
   return ios + android;
 }
 
-/** Opens the product in the app; on Android, a phone without the app goes to /app instead. */
-function openInAppHref(phone: Phone, slug: string, base: string) {
-  const path = `product/${encodeURIComponent(slug)}`;
+/**
+ * A shared cart travels inside its link (/c/<code>), like the app writes it (mobile/src/lib/cartLink.ts):
+ * each product id and quantity in base 36, "c4.1-c5.2". Nothing is stored. [] for anything else.
+ */
+export function parseCartCode(code: string): { productId: number; qty: number }[] {
+  if (code.length > 400 || !/^[0-9a-z]+\.[0-9a-z]+(-[0-9a-z]+\.[0-9a-z]+)*$/.test(code)) return [];
+  const seen = new Set<number>();
+  const lines: { productId: number; qty: number }[] = [];
+  for (const part of code.split('-').slice(0, 30)) {
+    const [id, qty] = part.split('.').map((n) => parseInt(n, 36));
+    if (!(id > 0) || !(qty > 0) || seen.has(id) || id > 2_147_483_647) continue;
+    seen.add(id);
+    lines.push({ productId: id, qty: Math.min(qty, 99) });
+  }
+  return lines;
+}
+
+/** Opens a path in the app; on Android, a phone without the app goes to /app instead. */
+function openInAppHref(phone: Phone, path: string, base: string) {
   if (phone === 'android') {
     return `intent://${path}#Intent;scheme=${SCHEME};package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(`${base}/app`)};end`;
   }
@@ -174,7 +190,7 @@ export async function shareRoutes(app: FastifyInstance, { db }: { db: Db }) {
       // our own photo: the big white 1200×630 card; a photo from elsewhere: as it is, size unknown
       image: image ? (OWN_IMAGE.test(image) ? { url: `${image}?card=1`, width: 1200, height: 630 } : { url: image }) : null,
     });
-    const openInApp = phone === 'other' ? '' : `<a class="btn main" href="${esc(openInAppHref(phone, p.slug, base))}">Open in ElectroDash app</a>`;
+    const openInApp = phone === 'other' ? '' : `<a class="btn main" href="${esc(openInAppHref(phone, `product/${encodeURIComponent(p.slug)}`, base))}">Open in ElectroDash app</a>`;
     const body = `
 <div class="product">
 ${image ? `<img src="${esc(pageImage(image))}" alt="">` : ''}
@@ -189,4 +205,68 @@ ${p.stockQty > 0 ? '' : '<p class="muted">Out of stock right now</p>'}
     reply.header('cache-control', 'public, max-age=300').header('vary', 'User-Agent');
     return reply.send(page(p.name, body, { css: CSS, head }));
   });
+
+  // A shared cart, like Blinkit's: "2 items in cart" with the names in the chat preview; the page
+  // lists them at today's prices, and "Open cart in ElectroDash app" puts them in the cart.
+  app.get('/c/:code', async (req, reply) => {
+    const { code } = req.params as { code: string };
+    const s = await getSettings(db);
+    const androidUrl = httpsUrl(s.latestAppUrl);
+    const phone = phoneOf(req.headers['user-agent']);
+    const base = baseUrl(req);
+    reply.type('text/html; charset=utf-8');
+
+    const wanted = parseCartCode(code);
+    const rows = wanted.length
+      ? await db
+          .select({ id: products.id, name: products.name, images: products.images, pricePaise: products.pricePaise, stockQty: products.stockQty })
+          .from(products)
+          .where(and(inArray(products.id, wanted.map((l) => l.productId)), eq(products.isActive, true)))
+      : [];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const lines = wanted.flatMap((l) => {
+      const p = byId.get(l.productId);
+      return p ? [{ ...p, qty: l.qty }] : [];
+    });
+    if (!lines.length) {
+      reply.header('cache-control', 'no-store');
+      const body = `
+<h1>These items aren’t available any more</h1>
+<p>Open the ElectroDash app to see what’s in stock today.</p>
+<div class="buttons">${getAppButtons(phone, androidUrl, 'main')}</div>`;
+      return reply.code(404).send(page('Cart not available', body, { css: CSS, private: true }));
+    }
+
+    const units = lines.reduce((n, l) => n + l.qty, 0);
+    const title = `${units} ${units === 1 ? 'item' : 'items'} in cart`;
+    const names = lines.map((l) => l.name).join(', ');
+    const head = previewTags({ title, description: names.length > 150 ? `${names.slice(0, 147)}…` : names, url: `${base}/c/${code}` });
+    const total = lines.reduce((n, l) => n + l.qty * l.pricePaise, 0);
+    const list = lines
+      .map((l) => {
+        const img = httpsUrl(l.images[0]);
+        return `<li>${img ? `<img src="${esc(pageImage(img))}" alt="" loading="lazy">` : '<span class="ph"></span>'}<span class="name">${esc(l.name)}${l.stockQty > 0 ? '' : ' <span class="muted">(out of stock)</span>'}</span><span class="qty">× ${l.qty}</span><span class="amt">${esc(rupees(l.qty * l.pricePaise))}</span></li>`;
+      })
+      .join('');
+    const openInApp = phone === 'other' ? '' : `<a class="btn main" href="${esc(openInAppHref(phone, `shared-cart/${code}`, base))}">Open cart in ElectroDash app</a>`;
+    const body = `
+<h1>${esc(title)}</h1>
+<p class="muted">Someone shared this ElectroDash cart with you.</p>
+<div class="card"><ul class="cart">${list}</ul><p class="total"><span>Item total</span><span>${esc(rupees(total))}</span></p></div>
+<div class="buttons">${openInApp}${getAppButtons(phone, androidUrl, openInApp ? 'line' : 'main')}</div>
+<p class="muted center">${phone === 'other' ? 'Open this link on your phone to place the order in the ElectroDash app.' : 'Prices are today’s. Delivery and other charges are added at checkout.'}</p>`;
+    reply.header('cache-control', 'public, max-age=300').header('vary', 'User-Agent');
+    return reply.send(page(title, body, { css: CSS + CART_CSS, head }));
+  });
 }
+
+const CART_CSS = `
+  .cart { list-style: none; padding: 0; margin: 0; }
+  .cart li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .cart li:first-child { border-top: 0; padding-top: 0; }
+  .cart img, .cart .ph { width: 52px; height: 52px; border-radius: 10px; object-fit: contain; background: #fff; border: 1px solid var(--line); flex: none; }
+  .cart .name { flex: 1; font-size: 15px; }
+  .cart .qty { color: var(--muted); white-space: nowrap; }
+  .cart .amt { font-weight: 700; white-space: nowrap; }
+  .total { display: flex; justify-content: space-between; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-weight: 800; font-size: 17px; }
+`;
