@@ -71,6 +71,26 @@ export class ImageStore {
     }
     return out;
   }
+
+  /**
+   * The picture shown big in a chat link preview: the photo in the middle of a white 1200×630 JPEG
+   * (the wide shape WhatsApp shows large, like Blinkit's product shares). Made once and kept.
+   */
+  async shareCard(name: string): Promise<string | null> {
+    if (!(await this.has(name))) return null;
+    const out = join(this.dir, 'w', `${name.slice(0, 32)}-card.jpg`);
+    if (!(await exists(out))) {
+      await writeAtomic(out, (tmp) =>
+        sharp(this.path(name))
+          .rotate()
+          .resize({ width: 1200, height: 630, fit: 'contain', background: '#ffffff' })
+          .flatten({ background: '#ffffff' })
+          .jpeg({ quality: 82 })
+          .toFile(tmp),
+      );
+    }
+    return out;
+  }
 }
 
 /** Addresses inside private networks: this machine, the office network, Railway's internal network. */

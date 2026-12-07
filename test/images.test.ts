@@ -110,6 +110,14 @@ describe('own image copies', () => {
     const big = await app.inject({ url: `/img/${name}?w=5000` });
     expect((await sharp(big.rawPayload).metadata()).width).toBe(800); // never enlarged
 
+    // the wide JPEG for chat link previews; a see-through PNG sits on white, not black
+    const seeThrough = await store.save(await sharp({ create: { width: 800, height: 600, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer());
+    const card = await app.inject({ url: `/img/${seeThrough}?card=1` });
+    expect(card.headers['content-type']).toBe('image/jpeg');
+    expect(await sharp(card.rawPayload).metadata()).toMatchObject({ format: 'jpeg', width: 1200, height: 630 });
+    const { data } = await sharp(card.rawPayload).raw().toBuffer({ resolveWithObject: true });
+    expect(data[0]).toBeGreaterThan(240); // white
+
     for (const bad of [`/img/${'0'.repeat(32)}.png`, '/img/abc.png', '/img/..%2F..%2Fetc%2Fpasswd', `/img/${name.replace('.png', '.svg')}`]) {
       expect((await app.inject({ url: bad })).statusCode).toBe(404);
     }

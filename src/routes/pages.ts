@@ -23,13 +23,13 @@ const POLICY_UPDATED = '16 November 2026';
  * A public web page. `extra`: more CSS, a script after the content, attributes on <main> and
  * `private` (kept out of search engines, for pages only a link leads to).
  */
-export function page(title: string, body: string, extra: { css?: string; script?: string; main?: string; private?: boolean } = {}) {
+export function page(title: string, body: string, extra: { css?: string; script?: string; main?: string; private?: boolean; /** more <head> tags, e.g. link-preview (og:) tags */ head?: string } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">${extra.private ? '\n<meta name="robots" content="noindex, nofollow">' : ''}
-<title>${esc(title)} · ElectroDash</title>
+<title>${esc(title)} · ElectroDash</title>${extra.head ? `\n${extra.head}` : ''}
 <style>
   :root { --primary: #0B5FA5; --text: #1A2433; --muted: #5B6675; --line: #E3E8EF; --bg: #F5F7FA; --card: #FFFFFF; }
   @media (prefers-color-scheme: dark) { :root { --primary: #6FB2EE; --text: #E8EDF3; --muted: #A2AEBD; --line: #2A3442; --bg: #111720; --card: #18202B; } }
