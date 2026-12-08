@@ -113,6 +113,13 @@
       "when": 1795755328942,
       "tag": "0015_ppq_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796732764969,
+      "tag": "0016_customer_hidden_orders",
+      "breakpoints": true
     }
   ]
 }

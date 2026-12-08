@@ -350,6 +350,11 @@ export const orders = pgTable(
     gstBusinessName: text('gst_business_name'),
     /** A recorded voice instruction for the delivery partner: "<userId>/<name>" under the voice folder. */
     voiceNote: text('voice_note'),
+    /**
+     * Blinkit's "Delete order": when the customer took this finished order off their order history.
+     * Only hidden from them; the shop (admin app, Wall2Roof, emails, invoices) keeps the order as it is.
+     */
+    hiddenByCustomerAt: timestamp('hidden_by_customer_at', { withTimezone: true }),
     ...timestamps,
   },
   (t) => [

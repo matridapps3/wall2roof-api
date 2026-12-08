@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 
@@ -78,7 +78,8 @@ function summary(o: OrderRow, items: (typeof orderItems.$inferSelect)[], deliver
 }
 
 async function loadOrder(db: Db, userId: number, number: string) {
-  const [o] = await db.select().from(orders).where(and(eq(orders.number, number), eq(orders.userId, userId)));
+  // an order the customer deleted (hid) is gone for them, as Blinkit says: "You won't be able to access this order"
+  const [o] = await db.select().from(orders).where(and(eq(orders.number, number), eq(orders.userId, userId), isNull(orders.hiddenByCustomerAt)));
   // 404 for other people's orders too, so order numbers can't be probed.
   if (!o) throw new HttpError(404, 'not_found', 'Order not found.');
   return o;
@@ -400,7 +401,7 @@ export async function orderRoutes(
     const list = await db
       .select()
       .from(orders)
-      .where(and(eq(orders.userId, userId), statusFilter))
+      .where(and(eq(orders.userId, userId), isNull(orders.hiddenByCustomerAt), statusFilter))
       .orderBy(desc(orders.createdAt))
       .limit(50);
     const items = list.length
@@ -459,6 +460,22 @@ export async function orderRoutes(
     const userId = requireUser(req);
     const { number } = parse(z.object({ number: z.string().max(40) }), req.params);
     return detail(db, await loadOrder(db, userId, number));
+  });
+
+  /**
+   * Blinkit's "Delete order": takes a finished order (delivered or cancelled) off the customer's order
+   * history, and they can't open it any more. Only hidden from them: the shop keeps the order (admin
+   * app, Wall2Roof, emails, invoices) exactly as it is.
+   */
+  app.delete('/v1/orders/:number', async (req, reply) => {
+    const userId = requireUser(req);
+    const { number } = parse(z.object({ number: z.string().max(40) }), req.params);
+    const o = await loadOrder(db, userId, number);
+    if (o.status !== 'delivered' && o.status !== 'cancelled') {
+      throw new HttpError(409, 'not_deletable', 'Only delivered or cancelled orders can be deleted.');
+    }
+    await db.update(orders).set({ hiddenByCustomerAt: new Date() }).where(eq(orders.id, o.id));
+    return reply.status(204).send();
   });
 
   app.post('/v1/orders/:number/cancel', async (req) => {
