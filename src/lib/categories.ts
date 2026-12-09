@@ -2,7 +2,6 @@ import { and, eq, inArray, isNotNull, or, type SQL } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
 import { productCategories, products } from '../db/schema.js';
-import { onSale } from './on-sale.js';
 
 /**
  * "Product is in one of these categories": its main category_id, or any of its extra categories in
@@ -37,12 +36,12 @@ export async function categoryMembers(db: Db): Promise<Map<number, Set<number>>>
     db
       .select({ productId: products.id, categoryId: products.categoryId })
       .from(products)
-      .where(and(onSale(), isNotNull(products.categoryId))),
+      .where(and(eq(products.isActive, true), isNotNull(products.categoryId))),
     db
       .select({ productId: productCategories.productId, categoryId: productCategories.categoryId })
       .from(productCategories)
       .innerJoin(products, eq(products.id, productCategories.productId))
-      .where(onSale()),
+      .where(eq(products.isActive, true)),
   ]);
   const members = new Map<number, Set<number>>();
   for (const r of [...main, ...extra]) {

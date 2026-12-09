@@ -7,7 +7,7 @@ import { config } from '../config.js';
 import type { Db } from '../db/client.js';
 import { brands, products } from '../db/schema.js';
 import { esc } from '../lib/html.js';
-import { onSale } from '../lib/on-sale.js';
+import { isPriceOnRequest, onSale } from '../lib/on-sale.js';
 import { rupees } from '../lib/pricing.js';
 import { getSettings } from '../lib/settings.js';
 import { page } from './pages.js';
@@ -169,7 +169,7 @@ export async function shareRoutes(app: FastifyInstance, { db }: { db: Db }) {
             .select({ p: products, brandName: brands.name })
             .from(products)
             .leftJoin(brands, eq(brands.id, products.brandId))
-            .where(and(eq(products.slug, slug), onSale()))
+            .where(and(eq(products.slug, slug), eq(products.isActive, true)))
         : [];
     if (!row) {
       reply.header('cache-control', 'no-store');
@@ -182,8 +182,10 @@ export async function shareRoutes(app: FastifyInstance, { db }: { db: Db }) {
 
     const p = row.p;
     const image = httpsUrl(p.images[0]);
-    const off = p.mrpPaise > p.pricePaise ? Math.round(((p.mrpPaise - p.pricePaise) / p.mrpPaise) * 100) : 0;
-    const priceLine = `${rupees(p.pricePaise)}${off ? ` (MRP ${rupees(p.mrpPaise)}, ${off}% off)` : ''}`;
+    // no price yet: "Available on Request" (like the app), never "₹0"
+    const onRequest = isPriceOnRequest(p);
+    const off = !onRequest && p.mrpPaise > p.pricePaise ? Math.round(((p.mrpPaise - p.pricePaise) / p.mrpPaise) * 100) : 0;
+    const priceLine = onRequest ? 'Available on Request' : `${rupees(p.pricePaise)}${off ? ` (MRP ${rupees(p.mrpPaise)}, ${off}% off)` : ''}`;
     const head = previewTags({
       title: p.name,
       description: `${priceLine} · ElectroDash: electrical essentials delivered to your door.`,
@@ -197,8 +199,8 @@ export async function shareRoutes(app: FastifyInstance, { db }: { db: Db }) {
 ${image ? `<img src="${esc(pageImage(image))}" alt="">` : ''}
 ${row.brandName ? `<p class="brand">${esc(row.brandName)}</p>` : ''}
 <h1>${esc(p.name)}</h1>
-<p class="price">${esc(rupees(p.pricePaise))}${off ? `<span class="mrp">${esc(rupees(p.mrpPaise))}</span><span class="off">${off}% off</span>` : ''}</p>
-${p.stockQty > 0 ? '' : '<p class="muted">Out of stock right now</p>'}
+<p class="price">${onRequest ? 'Available on Request' : esc(rupees(p.pricePaise))}${off ? `<span class="mrp">${esc(rupees(p.mrpPaise))}</span><span class="off">${off}% off</span>` : ''}</p>
+${onRequest || p.stockQty > 0 ? '' : '<p class="muted">Out of stock right now</p>'}
 </div>
 <div class="buttons">${openInApp}${getAppButtons(phone, androidUrl, openInApp ? 'line' : 'main')}</div>
 <p class="muted center">${phone === 'other' ? 'Open this link on your phone to see it in the ElectroDash app.' : 'No app yet? Get it above, then open this link again.'}</p>`;

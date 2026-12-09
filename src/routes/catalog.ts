@@ -11,7 +11,7 @@ import { htmlToText } from '../lib/html.js';
 import { reviewSummary } from '../lib/reviews.js';
 import { getSettings, isServiceable } from '../lib/settings.js';
 import { groupOptionsFor } from '../lib/product-groups.js';
-import { isOnSale, onSale } from '../lib/on-sale.js';
+import { hasPrice, isOnSale, isPriceOnRequest, onSale, pricedFirst } from '../lib/on-sale.js';
 
 // price, pack and series specs (e.g. Anchor's "Unit Sale Price 1058", "Standard Packing Quantity 10") read as bare numbers
 const TAG_SKIP = /country|origin|warranty|dimension|size|brand|model|sku|hsn|weight|capacity|time|angle|lumen|price|mrp|pack|quantity|qty|series/i;
@@ -69,6 +69,8 @@ export function productCard(p: typeof products.$inferSelect, brand?: { name: str
     ratingCount: p.ratingCount,
     badge: cardBadge(p),
     inStock: isOnSale(p) && p.stockQty > 0,
+    /** no price yet: shown as "Available on Request" (Moglix-style), can't be added to the cart */
+    priceOnRequest: isPriceOnRequest(p),
     stockLeft: p.stockQty > 0 && p.stockQty <= 3 ? p.stockQty : null,
     maxPerOrder: Math.max(0, Math.min(p.maxPerOrder, p.stockQty)),
     variantLabel: p.variantLabel,
@@ -89,7 +91,7 @@ async function bannerCards(db: Db, rows: (typeof banners.$inferSelect)[]) {
       ? db.select({ slug: categories.slug }).from(categories).where(and(inArray(categories.slug, catSlugs), eq(categories.isActive, true)))
       : [],
     productSlugs.length
-      ? db.select({ slug: products.slug }).from(products).where(and(inArray(products.slug, productSlugs), onSale()))
+      ? db.select({ slug: products.slug }).from(products).where(and(inArray(products.slug, productSlugs), eq(products.isActive, true)))
       : [],
   ]);
   const live = { category: new Set(liveCats.map((c) => c.slug)), product: new Set(liveProducts.map((p) => p.slug)) };
@@ -270,7 +272,7 @@ async function alsoBought(db: Db, p: typeof products.$inferSelect, limit: number
           .select({ p: products, brandName: brands.name })
           .from(products)
           .leftJoin(brands, eq(brands.id, products.brandId))
-          .where(and(inArray(products.id, ids), onSale()))
+          .where(and(inArray(products.id, ids), eq(products.isActive, true)))
       )
         .sort((a, b) => rank.get(a.p.id)! - rank.get(b.p.id)!)
         .slice(0, limit)
@@ -296,7 +298,7 @@ async function alsoBought(db: Db, p: typeof products.$inferSelect, limit: number
       .leftJoin(brands, eq(brands.id, products.brandId))
       .where(
         and(
-          onSale(),
+          eq(products.isActive, true),
           notInArray(products.id, [p.id, ...out.map((b) => b.p.id)]),
           p.categoryId ? or(sql`${products.categoryId} is null`, ne(products.categoryId, p.categoryId)) : undefined,
           where,
@@ -373,13 +375,14 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
 
   app.get('/v1/products', async (req) => {
     const q = parse(listQuery, req.query);
-    const conds: SQL[] = [onSale()];
+    const conds: SQL[] = [eq(products.isActive, true)];
     if (q.category) {
       const ids = await categoryIdsFor(db, q.category);
       if (!ids.length) return { items: [], total: 0, page: q.page, pages: 0, facets: { brands: [], prices: [], specs: [], categories: [] } };
       conds.push(inCategories(db, ids));
     }
     if (q.q) conds.push(searchCondition(q.q));
+    if (q.minPrice != null || q.maxPrice != null) conds.push(hasPrice());
     if (q.minPrice != null) conds.push(gte(products.pricePaise, q.minPrice));
     if (q.maxPrice != null) conds.push(lte(products.pricePaise, q.maxPrice));
     if (q.inStock) conds.push(sql`${products.stockQty} > 0`);
@@ -430,6 +433,8 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
               : q.sort === 'newest'
                 ? [desc(products.createdAt)]
                 : [desc(sql`${products.stockQty} > 0`), desc(products.isBestseller), desc(products.ratingCount)];
+    // Products with a price first: "Available on Request" ones after them, whatever the sort.
+    order.unshift(pricedFirst());
     // Searching: products whose own name has every word come first, then ones found by category/brand.
     if (q.q && q.sort === 'relevance') {
       const stems = searchStems(q.q);
@@ -462,7 +467,7 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
         .select({ p: products, brandName: brands.name })
         .from(products)
         .leftJoin(brands, eq(brands.id, products.brandId))
-        .where(and(onSale(), searchCondition(q)))
+        .where(and(eq(products.isActive, true), searchCondition(q)))
         .orderBy(desc(products.isBestseller), desc(products.ratingCount))
         .limit(6),
       db
@@ -474,7 +479,7 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
         .select({ id: products.id, categoryId: products.categoryId })
         .from(products)
         .leftJoin(brands, eq(brands.id, products.brandId))
-        .where(and(onSale(), searchCondition(q))),
+        .where(and(eq(products.isActive, true), searchCondition(q))),
     ]);
     const counts = new Map<number, number>();
     for (const ids of (await categoriesOf(db, matching)).values()) for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
@@ -525,7 +530,7 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
         .select({ slug: brands.slug, name: brands.name, logoUrl: brands.logoUrl, count: sql<number>`count(*)::int` })
         .from(products)
         .innerJoin(brands, eq(brands.id, products.brandId))
-        .where(onSale())
+        .where(eq(products.isActive, true))
         .groupBy(brands.id)
         .orderBy(desc(sql`count(*)`), asc(brands.name))
         .limit(12),
@@ -546,7 +551,7 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
       .from(products)
       .leftJoin(brands, eq(brands.id, products.brandId))
       .leftJoin(categories, eq(categories.id, products.categoryId))
-      .where(and(eq(products.slug, slug), onSale()));
+      .where(and(eq(products.slug, slug), eq(products.isActive, true)));
     if (!row) throw new HttpError(404, 'not_found', 'This product is no longer available.');
     const p = row.p;
 
@@ -555,7 +560,7 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
         ? db
             .select()
             .from(products)
-            .where(and(eq(products.variantGroup, p.variantGroup), onSale()))
+            .where(and(eq(products.variantGroup, p.variantGroup), eq(products.isActive, true)))
             .orderBy(asc(products.pricePaise))
         : Promise.resolve([]),
       // everything else listed in this product's category (not itself or its pack-size siblings)
@@ -568,7 +573,7 @@ export async function catalogRoutes(app: FastifyInstance, { db }: { db: Db }) {
               and(
                 inCategories(db, [p.categoryId]),
                 ne(products.id, p.id),
-                onSale(),
+                eq(products.isActive, true),
                 p.variantGroup ? or(sql`${products.variantGroup} is null`, ne(products.variantGroup, p.variantGroup)) : undefined,
               ),
             )

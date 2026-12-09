@@ -2,7 +2,8 @@ import type { Spec } from '../db/schema.js';
 
 /** Price ranges offered in the filter (paise; max is exclusive), like Blinkit's "Below ₹99" / "₹100 - ₹199". */
 export const PRICE_BUCKETS = [
-  { key: 'u500', label: 'Below ₹500', min: 0, max: 50_000 },
+  // min 1 paisa: a product with no price yet ("Available on Request") is in no price range
+  { key: 'u500', label: 'Below ₹500', min: 1, max: 50_000 },
   { key: '500-999', label: '₹500 - ₹999', min: 50_000, max: 100_000 },
   { key: '1k-5k', label: '₹1,000 - ₹4,999', min: 100_000, max: 500_000 },
   { key: '5k-20k', label: '₹5,000 - ₹19,999', min: 500_000, max: 2_000_000 },
