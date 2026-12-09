@@ -83,7 +83,8 @@ export function rupees(paise: number): string {
 }
 
 function lineIssue(p: PricingProduct, qty: number): LineIssue | null {
-  if (!p.isActive || p.stockQty <= 0) return { code: 'unavailable' };
+  // a product at ₹0 has no price yet: never sold for free (see lib/on-sale.ts)
+  if (!p.isActive || p.pricePaise <= 0 || p.stockQty <= 0) return { code: 'unavailable' };
   if (qty > p.stockQty) return { code: 'insufficient_stock', available: p.stockQty };
   if (qty > p.maxPerOrder) return { code: 'over_limit', max: p.maxPerOrder };
   return null;

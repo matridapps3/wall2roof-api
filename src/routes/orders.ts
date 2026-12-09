@@ -24,6 +24,7 @@ import { findCoupon, getDistanceLookup, isFirstOrder } from '../lib/checkout.js'
 import { deliveryPricing } from '../lib/delivery-distance.js';
 import { alertStaff, newOrderMail, type Mailer } from '../lib/mailer.js';
 import { hasBlockedWords } from '../lib/moderation.js';
+import { isOnSale, onSale } from '../lib/on-sale.js';
 import { pushNewOrder, pushOrderUpdate, type CustomerPush, type PushSender } from '../lib/push.js';
 import { MAX_TIP_PAISE, quote, rupees } from '../lib/pricing.js';
 import { ratingsForOrders, refreshProductRatings, type OrderRatings } from '../lib/reviews.js';
@@ -99,9 +100,9 @@ async function detail(db: Db, o: OrderRow) {
   const mine: OrderRatings = (await ratingsForOrders(db, o.userId, [o.id])).get(o.id) ?? new Map();
   const found = productIds.length
     ? new Map(
-        (await db.select({ id: products.id, label: products.variantLabel, slug: products.slug, isActive: products.isActive }).from(products).where(inArray(products.id, productIds))).map((p) => [p.id, p]),
+        (await db.select({ id: products.id, label: products.variantLabel, slug: products.slug, isActive: products.isActive, pricePaise: products.pricePaise }).from(products).where(inArray(products.id, productIds))).map((p) => [p.id, p]),
       )
-    : new Map<number, { label: string | null; slug: string; isActive: boolean }>();
+    : new Map<number, { label: string | null; slug: string; isActive: boolean; pricePaise: number }>();
   return {
     ...summary(o, items, deliveredAt, mine),
     address: o.address,
@@ -116,7 +117,7 @@ async function detail(db: Db, o: OrderRow) {
         image: i.image,
         unitLabel: (i.productId != null ? found.get(i.productId)?.label : null) ?? null,
         /** the product page to open from the order (null when the product is gone or hidden) */
-        slug: (i.productId != null && found.get(i.productId)?.isActive ? found.get(i.productId)?.slug : null) ?? null,
+        slug: (i.productId != null && found.has(i.productId) && isOnSale(found.get(i.productId)!) ? found.get(i.productId)?.slug : null) ?? null,
         qty: i.qty,
         unitPricePaise: i.unitPricePaise,
         unitMrpPaise: i.unitMrpPaise,
@@ -447,7 +448,7 @@ export async function orderRoutes(
       .select({ p: products, brandName: brands.name })
       .from(products)
       .leftJoin(brands, eq(brands.id, products.brandId))
-      .where(and(inArray(products.id, ids), eq(products.isActive, true)));
+      .where(and(inArray(products.id, ids), onSale()));
     return {
       items: rows
         .sort((a, b) => rank.get(a.p.id)! - rank.get(b.p.id)!)

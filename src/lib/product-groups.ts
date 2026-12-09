@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { Db } from '../db/client.js';
 import { productGroupItems, productGroups, products, type GroupOption } from '../db/schema.js';
+import { onSale } from './on-sale.js';
 
 /**
  * Product options ("Size 1 / 2.5", "Colour Red / Yellow", "Length 90 m") from the SKU groups the owner
@@ -110,7 +111,7 @@ export async function groupOptionsFor(db: Db, p: { id: number; sku: string }): P
   const rows = await db
     .select({ id: products.id, sku: products.sku, slug: products.slug, pricePaise: products.pricePaise, stockQty: products.stockQty })
     .from(products)
-    .where(and(inArray(sql`lower(${products.sku})`, [...groupSkus]), eq(products.isActive, true)));
+    .where(and(inArray(sql`lower(${products.sku})`, [...groupSkus]), onSale()));
 
   const opts = appOptions(mine.options);
   const members = rows.map((r) => {

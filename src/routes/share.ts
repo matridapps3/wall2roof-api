@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import type { Db } from '../db/client.js';
 import { brands, products } from '../db/schema.js';
 import { esc } from '../lib/html.js';
+import { onSale } from '../lib/on-sale.js';
 import { rupees } from '../lib/pricing.js';
 import { getSettings } from '../lib/settings.js';
 import { page } from './pages.js';
@@ -168,7 +169,7 @@ export async function shareRoutes(app: FastifyInstance, { db }: { db: Db }) {
             .select({ p: products, brandName: brands.name })
             .from(products)
             .leftJoin(brands, eq(brands.id, products.brandId))
-            .where(and(eq(products.slug, slug), eq(products.isActive, true)))
+            .where(and(eq(products.slug, slug), onSale()))
         : [];
     if (!row) {
       reply.header('cache-control', 'no-store');
@@ -221,7 +222,7 @@ ${p.stockQty > 0 ? '' : '<p class="muted">Out of stock right now</p>'}
       ? await db
           .select({ id: products.id, name: products.name, images: products.images, pricePaise: products.pricePaise, stockQty: products.stockQty })
           .from(products)
-          .where(and(inArray(products.id, wanted.map((l) => l.productId)), eq(products.isActive, true)))
+          .where(and(inArray(products.id, wanted.map((l) => l.productId)), onSale()))
       : [];
     const byId = new Map(rows.map((r) => [r.id, r]));
     const lines = wanted.flatMap((l) => {

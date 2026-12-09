@@ -83,6 +83,20 @@ describe('quote', () => {
     expect(q.blocking).toBe(true);
   });
 
+  it('never sells a product with no price (₹0) for free', () => {
+    const q = quote({
+      lines: [
+        { product: product({ id: 1 }), qty: 1 },
+        { product: product({ id: 2, pricePaise: 0, mrpPaise: 0 }), qty: 3 },
+      ],
+      fees,
+      isFirstOrder: false,
+    });
+    expect(q.lines[1].issue).toEqual({ code: 'unavailable' });
+    expect(q.subtotalPaise).toBe(9900);
+    expect(q.blocking).toBe(true);
+  });
+
   it('flags quantities above stock or the per-order limit', () => {
     const q = quote({
       lines: [
