@@ -135,7 +135,9 @@ export async function cartRoutes(app: FastifyInstance, { db }: { db: Db }) {
       return p && p.isActive && p.stockQty > 0 ? [{ product: { ...p, categoryIds: cats.get(p.id) ?? [] }, qty: l.qty }] : [];
     });
     return {
-      coupons: list.map((c) => {
+      // a first-order coupon (the welcome offer) isn't listed for a customer who has already ordered:
+      // any order that wasn't cancelled counts, including ones they deleted from their list
+      coupons: list.filter((c) => first || !c.firstOrderOnly).map((c) => {
         const result = evaluateCoupon(c, cart, { isFirstOrder: first, now });
         return {
           code: c.code,
