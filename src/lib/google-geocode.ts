@@ -122,6 +122,8 @@ export type Geocoder = {
 
 /** How far around the chosen city's centre its areas are looked for (the text filter below does the rest). */
 const CITY_RADIUS_M = 20_000;
+/** Most suggestions listed for a search in a chosen city (Google's first answer plus the "… Mohali" one). */
+const MAX_CITY_SUGGESTIONS = 8;
 
 const AUTOCOMPLETE_URL = 'https://places.googleapis.com/v1/places:autocomplete';
 const PLACE_URL = 'https://places.googleapis.com/v1/places/';
@@ -200,26 +202,41 @@ export function googleGeocoder(key: string | undefined, doFetch: typeof fetch = 
     async search(input, session, opts = {}) {
       const { near, city, origin } = opts;
       const circle = (p: Point, radius: number) => ({ circle: { center: { latitude: p.lat, longitude: p.lng }, radius } });
-      const found = await autocomplete({
-        input,
-        sessionToken: session,
-        includedRegionCodes: ['in'],
-        languageCode: 'en',
-        // in a chosen city: only places around it (like Blinkit); otherwise near the shop / phone first
-        ...(city ? { locationRestriction: circle(city, CITY_RADIUS_M) } : near ? { locationBias: circle(near, 50_000) } : {}),
-        ...(origin ? { origin: { latitude: origin.lat, longitude: origin.lng } } : {}),
-      });
-      if (!found) return null;
-      const all = found.map((p) => ({
-        placeId: p.placeId,
-        title: commonNames(p.structuredFormat?.mainText?.text ?? p.text?.text ?? ''),
-        subtitle: commonNames(p.structuredFormat?.secondaryText?.text ?? ''),
-        ...(p.distanceMeters != null ? { distanceMeters: p.distanceMeters } : {}),
-        text: (p.text?.text ?? '').toLowerCase(),
-      }));
+      const ask = async (text: string, types?: string[]) =>
+        (
+          await autocomplete({
+            input: text,
+            sessionToken: session,
+            includedRegionCodes: ['in'],
+            languageCode: 'en',
+            ...(types ? { includedPrimaryTypes: types } : {}),
+            // in a chosen city: only places around it (like Blinkit); otherwise near the shop / phone first
+            ...(city ? { locationRestriction: circle(city, CITY_RADIUS_M) } : near ? { locationBias: circle(near, 50_000) } : {}),
+            ...(origin ? { origin: { latitude: origin.lat, longitude: origin.lng } } : {}),
+          })
+        )?.map((p) => ({
+          placeId: p.placeId,
+          title: commonNames(p.structuredFormat?.mainText?.text ?? p.text?.text ?? ''),
+          subtitle: commonNames(p.structuredFormat?.secondaryText?.text ?? ''),
+          ...(p.distanceMeters != null ? { distanceMeters: p.distanceMeters } : {}),
+          text: (p.text?.text ?? '').toLowerCase(),
+        })) ?? null;
+      const all = await ask(input);
+      if (!all) return null;
       // the circle reaches the next town (Mohali's reaches Chandigarh): only the chosen city's places, like
       // Blinkit — "sector 43 chandigarh" in Mohali finds nothing rather than Chandigarh's Sector 43
-      const shown = (city ? all.filter((s) => inChosenCity(s.text, city)) : all).map(({ text: _text, ...s }) => s);
+      const inCity = city ? all.filter((s) => inChosenCity(s.text, city)) : all;
+      // Google gives only 5 suggestions: for a word as common as "sector" in Mohali they're all next door
+      // (Chandigarh's sectors), so the city filter left none. Then ask again with the city's name added
+      // ("sector Mohali"): its areas first (Sector 70, Mohali …), then its streets and places.
+      if (city && inCity.length < 3 && !cityAliases(city.name).some((n) => input.toLowerCase().includes(n))) {
+        for (const types of [['(regions)'], undefined]) {
+          if (inCity.length >= MAX_CITY_SUGGESTIONS) break;
+          const more = await ask(`${input} ${city.name}`, types);
+          for (const s of more ?? []) if (inChosenCity(s.text, city) && !inCity.some((x) => x.placeId === s.placeId)) inCity.push(s);
+        }
+      }
+      const shown = inCity.slice(0, MAX_CITY_SUGGESTIONS).map(({ text: _text, ...s }) => s);
       // in a city, nearest first, like Blinkit's "3.6 km, 4.2 km, 5.3 km"
       return city && shown.every((s) => s.distanceMeters != null) ? shown.sort((a, b) => a.distanceMeters! - b.distanceMeters!) : shown;
     },
