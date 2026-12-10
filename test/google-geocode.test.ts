@@ -127,15 +127,15 @@ describe('Blinkit-style city, then area in that city', () => {
     expect(body.locationBias).toBeUndefined();
   });
 
-  it('just "sector" in Mohali: Google’s 5 are Chandigarh’s, so it asks again as "sector Mohali", areas first', async () => {
-    const bodies: { input: string; includedPrimaryTypes?: string[] }[] = [];
+  it('just "sector" in Mohali: Google’s 5 are Chandigarh’s, so it asks again as "Mohali sector", areas first', async () => {
+    const bodies: { input: string }[] = [];
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string);
       bodies.push(body);
       const suggestions =
         body.input === 'sector'
           ? [prediction('ChIJchd17xxxxx', 'Sector 17', 'Chandigarh, India'), prediction('ChIJchd43xxxxx', 'Sector 43', 'Chandigarh, India')]
-          : body.includedPrimaryTypes
+          : body.input === 'Mohali sector'
             ? [prediction('ChIJmoh70xxxxx', 'Sector 70', 'Mohali, Punjab, India'), prediction('ChIJmoh82xxxxx', 'Sector 82', 'Sahibzada Ajit Singh Nagar, Punjab, India')]
             : [prediction('ChIJmoh70xxxxx', 'Sector 70', 'Mohali, Punjab, India'), prediction('ChIJroad66xxxx', 'Sector 66 Road', 'Sector 66, Mohali, Punjab, India')];
       return new Response(JSON.stringify({ suggestions }), { status: 200 });
@@ -143,11 +143,7 @@ describe('Blinkit-style city, then area in that city', () => {
     const g = googleGeocoder('k', fetchMock as unknown as typeof fetch);
     const found = await g.search('sector', 'session123', { city: { name: 'Mohali', lat: 30.7046, lng: 76.7179 } });
     expect(found?.map((s) => s.title)).toEqual(['Sector 70', 'Sector 82', 'Sector 66 Road']);
-    expect(bodies.map((b) => [b.input, b.includedPrimaryTypes ?? null])).toEqual([
-      ['sector', null],
-      ['sector Mohali', ['(regions)']],
-      ['sector Mohali', null],
-    ]);
+    expect(bodies.map((b) => b.input)).toEqual(['sector', 'Mohali sector', 'sector Mohali']);
 
     // typing the city's name already, or enough answers the first time: one call only
     bodies.length = 0;

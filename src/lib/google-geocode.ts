@@ -227,12 +227,13 @@ export function googleGeocoder(key: string | undefined, doFetch: typeof fetch = 
       // Blinkit — "sector 43 chandigarh" in Mohali finds nothing rather than Chandigarh's Sector 43
       const inCity = city ? all.filter((s) => inChosenCity(s.text, city)) : all;
       // Google gives only 5 suggestions: for a word as common as "sector" in Mohali they're all next door
-      // (Chandigarh's sectors), so the city filter left none. Then ask again with the city's name added
-      // ("sector Mohali"): its areas first (Sector 70, Mohali …), then its streets and places.
+      // (Chandigarh's sectors), so the city filter left none. Then ask again with the city's name added:
+      // first in front ("Mohali sector" → Sector 70, Sector 80 …: Google's areas), then after it
+      // ("sector Mohali" → its streets and places).
       if (city && inCity.length < 3 && !cityAliases(city.name).some((n) => input.toLowerCase().includes(n))) {
-        for (const types of [['(regions)'], undefined]) {
+        for (const text of [`${city.name} ${input}`, `${input} ${city.name}`]) {
           if (inCity.length >= MAX_CITY_SUGGESTIONS) break;
-          const more = await ask(`${input} ${city.name}`, types);
+          const more = await ask(text);
           for (const s of more ?? []) if (inChosenCity(s.text, city) && !inCity.some((x) => x.placeId === s.placeId)) inCity.push(s);
         }
       }
