@@ -13,19 +13,29 @@ import { getSettings, isServiceable } from '../lib/settings.js';
 import { groupOptionsFor } from '../lib/product-groups.js';
 import { hasPrice, isOnSale, isPriceOnRequest, onSale, pricedFirst } from '../lib/on-sale.js';
 
-// price, pack and series specs (e.g. Anchor's "Unit Sale Price 1058", "Standard Packing Quantity 10") read as bare numbers
-const TAG_SKIP = /country|origin|warranty|dimension|size|brand|model|sku|hsn|weight|capacity|time|angle|lumen|price|mrp|pack|quantity|qty|series/i;
+// price, pack and series specs (e.g. Anchor's "Unit Sale Price 1058", "Standard Packing Quantity 10") read as bare numbers;
+// "Max. Wattage Replacement Bulb 54 W" / "Wattage Equivalent 54" (the old bulb an LED replaces) read as a second wattage
+const TAG_SKIP = /country|origin|warranty|dimension|size|brand|model|sku|hsn|weight|capacity|time|angle|lumen|price|mrp|pack|quantity|qty|series|replace|equivalent/i;
 /** Specs never shown to customers: an imported "Unit Sale Price" is the MRP again and can contradict the real price. */
 const HIDDEN_SPECS = /price|\bmrp\b/i;
 
 export function publicSpecs(specs: Spec[]): Spec[] {
   return specs.filter((s) => !HIDDEN_SPECS.test(s.label));
 }
-const TAG_PREFER = [/watt/i, /light colou?r|colou?r temp/i, /colou?r/i, /shape/i, /material/i, /bulb|base|head|type/i];
+// "Warm White" before "3000 K": the colour's name reads better on a card than its temperature
+const TAG_PREFER = [/watt/i, /light colou?r/i, /colou?r temp/i, /colou?r/i, /shape/i, /material/i, /bulb|base|head|type/i];
+
+/** A value that is a wattage: "9W", "54 W", "1.666666667 W". */
+const WATTS = /^\d+(?:\.\d+)?\s*w$/i;
+/** A lamp base code: "B22", "E27", "E14", "GU10", "G9", "MR16". */
+const BASE_CODE = /^(?:b|e|gu?|mr)\d{1,2}[a-z]?$/i;
+/** The colour labels in TAG_PREFER (light colour, colour temperature, colour). */
+const COLOUR_RANKS = [1, 2, 3];
 
 /**
  * Up to two short spec values for a card's tag chips (Blinkit's "Dry skin" / "IPX5"), e.g.
- * "10W" and "Warm White": short values only, the most useful labels first.
+ * "10W" and "Warm White": short values only, the most useful labels first. Never two wattages:
+ * the second chip is the colour when there is one.
  */
 export function cardTags(specs: Spec[]): string[] {
   const rank = (s: Spec) => {
@@ -33,10 +43,22 @@ export function cardTags(specs: Spec[]): string[] {
     return i === -1 ? TAG_PREFER.length : i;
   };
   const values = specs
+    // a short abbreviation in brackets is dropped: Philips' "Cool White (CW)" → "Cool White"
+    .map((s) => ({ label: s.label, value: (s.value ?? '').trim().replace(/\s*\([^()]{1,6}\)$/, '') }))
     .filter((s) => s.value && s.value.length <= 14 && !/[()]/.test(s.value) && !TAG_SKIP.test(s.label))
+    // a "Light Color" of "B22" is a mix-up in the imported data, not a colour
+    .filter((s) => !(COLOUR_RANKS.includes(rank(s)) && BASE_CODE.test(s.value)))
     .sort((a, b) => rank(a) - rank(b))
-    .map((s) => s.value.trim());
-  return [...new Set(values)].slice(0, 2);
+    // all-lowercase values from the import ("cool daylight") read like the rest: "Cool Daylight"
+    .map((s) => (s.value === s.value.toLowerCase() ? s.value.replace(/\b[a-z]/g, (c) => c.toUpperCase()) : s.value));
+  const tags: string[] = [];
+  for (const v of values) {
+    if (tags.some((t) => t.toLowerCase() === v.toLowerCase())) continue;
+    if (WATTS.test(v) && tags.some((t) => WATTS.test(t))) continue;
+    tags.push(v);
+    if (tags.length === 2) break;
+  }
+  return tags;
 }
 
 /** "Top Rated" needs at least this many ratings, at this average or better (stored ×10). */
